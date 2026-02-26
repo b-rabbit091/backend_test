@@ -53,7 +53,8 @@ from django.conf import settings
 from django_mongodb_backend.fields import ObjectIdAutoField
 
 User = settings.AUTH_USER_MODEL
-
+from django_mongodb_backend.fields import ArrayField
+apps='medfiles'
 class PatientDocChunk(models.Model):
     """
     Stores extracted + chunked text for a doctor/patient context.
@@ -74,8 +75,8 @@ class PatientDocChunk(models.Model):
     text = models.TextField()
 
     # Traceability
-    source_file_ids = models.JSONField(default=list)   # list[str] (ObjectId strings)
-    source_file_names = models.JSONField(default=list) # list[str]
+    source_file_ids = ArrayField(models.CharField(max_length=64), default=list)
+    source_file_names = ArrayField(models.CharField(max_length=255), default=list)
 
     created_at = models.DateTimeField(auto_now_add=True)
     embedding = models.JSONField(default=list)  # list[float]

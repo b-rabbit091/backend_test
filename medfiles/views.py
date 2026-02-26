@@ -11,6 +11,7 @@ from .models import PatientFile
 from .serializers import PatientFileSerializer, PatientUploadSerializer, DoctorAnalyzeSerializer, \
     DoctorChatQuerySerializer
 from .permissions import IsDoctor, IsPatient
+from .services.chat_query import run_chat_query
 
 User = get_user_model()
 
@@ -23,6 +24,8 @@ def detect_file_type(filename: str) -> str:
         return "docx"
     if name.endswith(".png") or name.endswith(".jpg") or name.endswith(".jpeg"):
         return "image"
+    if name.endswith(".mp3"):
+        return "mp3"
     return "unknown"
 
 
@@ -227,12 +230,6 @@ class DoctorUploadFilesForPatientView(APIView):
             status=status.HTTP_201_CREATED,
         )
 
-import os
-import pathlib
-from typing import Optional, Dict, Any
-
-from google import genai
-from google.genai import types
 
 from docx import Document  # pip install python-docx
 
@@ -258,141 +255,22 @@ def _extract_docx_text(docx_path: str, max_chars: int = 80_000) -> str:
     return text
 
 
-def ask_gemini_about_patient_files(
-    question: str,
-    docx_path: Optional[str] = None,
-    model: str = "gemini-2.5-flash-lite",
-    api_key_env: str = "GEMINI_API_KEY",
-    extra_instructions: Optional[str] = None,
-) -> Dict[str, Any]:
-    """
-    Send a PDF (bytes) + optional DOCX (as extracted text) to Gemini and ask a question.
-
-    DOCX is NOT sent as bytes because the Gemini API rejects that MIME type.
-    Instead, we extract the text and send it as a text part.
-    """
-    api_key = os.getenv(api_key_env) or os.getenv("GOOGLE_API_KEY")
-    if not api_key:
-        return {
-            "ok": False,
-            "error": f"Missing API key. Set {api_key_env} or GOOGLE_API_KEY.",
-        }
-
-    pdf_path = pathlib.Path("media/patients/851bfc57caf0b0cd/doctor_6997e83cdefbf7ec1d6f6211/medicalpdf.pdf")
-    pdf_file = pdf_path
-
-    if not pdf_path.exists():
-        return {"ok": False, "error": f"PDF not found: {pdf_path}"}
-
-
-    docx_text = _extract_docx_text(str("media/patients/851bfc57caf0b0cd/doctor_6997e83cdefbf7ec1d6f6211/medicalpdf.docx"))
-
-    system_style = (
-        "You are a medical document analysis assistant.\n\n"
-
-        "Use ONLY the content explicitly provided in the attached documents to answer the question.\n"
-        "Do NOT use prior knowledge, assumptions, or external information.\n\n"
-
-        "If the answer is not found in the provided documents, respond exactly with:\n"
-        "'Not found in the provided files.'\n\n"
-
-        "If the question requests personal identifiable information (PII) such as "
-        "full name, phone number, email address, SSN, address, or any sensitive personal data, "
-        "respond exactly with:\n"
-        "'I do not have access to personal information.'\n\n"
-
-        "If you provide an answer, include:\n"
-        "- The source document name (PDF or DOCX)\n"
-        "- A short supporting snippet or quoted line from the document as evidence\n\n"
-
-        "Keep the response concise and strictly relevant to the question.\n"
-        "Do not add explanations, assumptions, or extra commentary."
-    )
-
-    if extra_instructions:
-        system_style += "\n" + extra_instructions.strip()
-
-    client = genai.Client(api_key=api_key)
-
-    parts = []
-
-    # 1) PDF as bytes (supported)
-    parts.append(
-        types.Part.from_bytes(
-            data=pdf_file.read_bytes(),
-            mime_type="application/pdf",
-        )
-    )
-
-    # 2) DOCX as extracted text (supported)
-    if docx_text:
-        parts.append(
-            types.Part.from_text(
-                text=(
-                    "DOCX content (extracted text):\n"
-                    "--------------------------------\n"
-                    f"{docx_text}\n"
-                    "--------------------------------\n"
-                )
-            )
-        )
-
-    # 3) Question + instructions
-    parts.append(
-        types.Part.from_text(
-            text=(
-                f"{system_style}\n\n"
-                f"Question: {question}\n\n"
-                "Return your answer clearly. If possible, include a short supporting snippet as evidence. If it is about personal information"
-                "donot reveal anything "
-                "You are a medical document analysis assistant.\n\n"
-                "If the question requests personal identifiable information (PII) such as "
-                "full name, phone number, email address, SSN, address, or any sensitive personal data, "
-                "respond exactly with:\n"
-                "'I do not have access to personal information.'\n\n"
-
-                "If you provide an answer, include:\n"
-                "- The source document name (PDF or DOCX)\n"
-                "- A short supporting snippet or quoted line from the document as evidence\n\n"
-                "- provide confidence score as well"
-
-                "Keep the response concise and strictly relevant to the question.\n"
-                "Do not add explanations, assumptions, or extra commentary."
-            )
-        )
-    )
-
-    try:
-        resp = client.models.generate_content(
-            model=model,
-            contents=parts,
-            config=types.GenerateContentConfig(
-                temperature=0,
-                top_p=0.95,
-            ),
-        )
-        return {
-            "answer_text": getattr(resp, "text", "") or "",
-        }
-
-    except Exception as e:
-        # Avoid throwing 500s without context
-        return {
-            "ok": False,
-            "error": str(e),
-            "model": model,
-        }
-
-
-
-
 User = get_user_model()
+
 
 class DoctorChatQueryView(APIView):
     """
-    Doctor chat query (semantic retrieval).
+    Doctor chat query with semantic retrieval and Gemini AI response.
     POST /api/files/doctor/chat-query/
-    Body: { "patient_id": "...", "doctor_id": "...", "message": "...", "top_k": 5 }
+
+    Request body:
+    {
+        "patient_id": "<patient_id>",
+        "doctor_id": "<doctor_id>",
+        "message": "<question>",
+        "file_ids": ["<file_id1>", "<file_id2>"],  # Optional: filter chunks to specific files
+        "top_k": 5  # Optional: number of chunks to retrieve (default 5)
+    }
     """
     permission_classes = [IsDoctor]
 
@@ -403,45 +281,65 @@ class DoctorChatQueryView(APIView):
         patient_id = ser.validated_data["patient_id"]
         doctor_id = ser.validated_data["doctor_id"]
         message = ser.validated_data["message"]
+        file_ids = ser.validated_data.get("file_ids", None)  # Optional file filter
         top_k = ser.validated_data.get("top_k", 5)
 
-        # # ✅ Ensure doctor_id matches logged-in doctor
-        # if str(request.user.id) != str(doctor_id):
-        #     return Response({"detail": "doctor_id does not match authenticated doctor."}, status=403)
-        #
-        # # ✅ Access control
-        # ok = PatientDoctorAccess.objects.filter(
-        #     doctor=request.user,
-        #     patient_id=patient_id,
-        #     status="approved",
-        # ).exists()
-        # if not ok:
-        #     return Response({"detail": "Access not approved for this patient."}, status=403)
-        #
-        # patient = User.objects.filter(id=patient_id, role="patient").first()
-        # if not patient:
-        #     return Response({"detail": "Patient not found."}, status=404)
-        #
-        # #result = run_chat_query(patient_id=patient_id, doctor_id=doctor_id, message=message, k=top_k)
-        result = {}
-        result['context']="a"
-        result = ask_gemini_about_patient_files(
-            question=message
+        # ✅ Ensure doctor_id matches logged-in doctor
+        if str(request.user.id) != str(doctor_id):
+            return Response(
+                {"detail": "doctor_id does not match authenticated doctor."},
+                status=403
+            )
+
+        # ✅ Verify doctor has access to patient
+        ok = PatientDoctorAccess.objects.filter(
+            doctor=request.user,
+            patient_id=patient_id,
+            status="approved",
+        ).exists()
+        if not ok:
+            return Response(
+                {"detail": "Access not approved for this patient."},
+                status=403
+            )
+
+        patient = User.objects.filter(id=patient_id, role="patient").first()
+        if not patient:
+            return Response({"detail": "Patient not found."}, status=404)
+
+        # ✅ If file_ids provided, validate they belong to this patient-doctor pair
+        if file_ids:
+            file_count = PatientFile.objects.filter(
+                id__in=file_ids,
+                patient_id=patient_id,
+                doctor_id=request.user.id
+            ).count()
+
+            if file_count != len(set(file_ids)):
+                return Response(
+                    {"detail": "One or more file_ids are invalid for this patient."},
+                    status=400
+                )
+
+        # Run semantic search with optional file filtering
+        result = run_chat_query(
+            patient_id=patient_id,
+            doctor_id=doctor_id,
+            message=message,
+            file_ids=file_ids,
+            k=top_k,
+            use_gemini=True  # Enable Gemini by default
         )
 
-        print("Result is", result)
-        if "answer" not in result.keys():
-            result['answer'] = 'gemini quota exceeded'
-        print(result['answer_text'])
-        return Response(
-            {
-                "message": "Retrieved relevant chunks.",
-                "patient_id": patient_id,
-                "doctor_id": doctor_id,
-                "query": message,
-                "top_k": top_k,
-                "hits":50,
-                "context": result["answer_text"], # combined text context (for LLM later)
-            },
-            status=status.HTTP_200_OK,
-        )
+        # Extract data for response
+
+        response_data = {
+            "message": "Query processed successfully.",
+            "patient_id": patient_id,
+            "doctor_id": doctor_id,
+            "query": message,
+
+            "context": result.get("answer", ""),  # Plain text context
+        }
+
+        return Response(response_data, status=status.HTTP_200_OK)

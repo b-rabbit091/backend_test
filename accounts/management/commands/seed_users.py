@@ -11,7 +11,7 @@ class Command(BaseCommand):
         created_count = 0
 
         # Create 5 Doctors
-        for i in range(1, 6):
+        for i in range(6, 10):
             username = f"doctor{i}"
             email = f"{username}@test.com"
 
@@ -28,7 +28,7 @@ class Command(BaseCommand):
                 self.stdout.write(self.style.WARNING(f"{username} already exists"))
 
         # Create 5 Patients
-        for i in range(1, 6):
+        for i in range(6, 10):
             username = f"patient{i}"
             email = f"{username}@test.com"
 

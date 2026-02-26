@@ -45,6 +45,8 @@ class PatientUploadSerializer(serializers.Serializer):
                 continue
             if name.endswith(".png") or name.endswith(".jpg") or name.endswith(".jpeg"):
                 continue
+            if name.endswith(".mp3") or name.endswith(".wav") :
+                continue
             raise serializers.ValidationError(
                 f"Unsupported file: {f.name}. Allowed: PDF, DOCX, PNG, JPG."
             )
@@ -80,4 +82,10 @@ class DoctorChatQuerySerializer(serializers.Serializer):
     patient_id = serializers.CharField()
     doctor_id = serializers.CharField()     # frontend sends it (still validated against request.user)
     message = serializers.CharField()
+    file_ids = serializers.ListField(
+        child=serializers.CharField(),
+        required=False,
+        allow_empty=True,
+        default=None
+    )  # Optional: filter chunks to specific files
     top_k = serializers.IntegerField(required=False, min_value=1, max_value=20, default=5)

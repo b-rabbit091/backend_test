@@ -3,7 +3,7 @@ from django.conf import settings
 from django_mongodb_backend.fields import ObjectIdAutoField
 
 User = settings.AUTH_USER_MODEL
-
+app='portal'
 class PatientDoctorAccess(models.Model):
     """
     Access relationship between a Doctor and a Patient.
